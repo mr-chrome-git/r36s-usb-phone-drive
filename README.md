@@ -49,7 +49,8 @@ You need an SD card reader for the one-time setup.
    (not DC — DC is charging only). A PC USB-A port with a USB-A to
    USB-C data cable works best. A charge-only cable will not work.
 4. A drive appears in Windows Explorer. That is **only your games
-   partition** — the boot and system partitions are never exposed.
+   partition**. The system (root) partition is never exposed, and
+   BOOT is only ever shown read-only (see below).
 5. Copy games into the right system folders (`gba`, `psx`, `snes`, …)
    and wait until copying finishes 100%.
 
@@ -86,6 +87,31 @@ been done yet, or the card is not seated/formatted exFAT. If
 dArkOSRE itself says it could not find the SD card, reseat the card
 with the power off and check the exFAT format on your PC first.
 
+## BOOT files (read-only)
+
+Option **4 "Start phone drive (BOOT files, read-only)"** shows the
+small **BOOT** partition (the startup files on the TF1 card) to your
+PC — **read-only**. You can look at the files and copy them out
+(for a backup, or to check a config), but you cannot edit, delete,
+or add anything. Windows will refuse writes; that is on purpose.
+
+Why read-only: deleting or renaming the wrong BOOT file stops the
+R36S from starting at all. Read-only means phone drive can never
+break startup, even by accident. Before exposing BOOT, the tool
+syncs and remounts `/boot` read-only on the handheld, verifies it,
+and only then shows it to the PC with the gadget's read-only flag.
+`/boot` stays read-only until you reboot — that is normal and safe.
+The root/system partition is never exposed in any mode.
+
+If you really need to **edit** a BOOT file, do it the safe way:
+turn the R36S off, put the TF1 card in a PC card reader, open the
+**BOOT** drive, copy the file you want to change as a backup first,
+then edit. Never delete or rename BOOT files unless you are
+completely sure — a missing startup file means a black screen.
+
+Stop BOOT mode the same way as games: eject in Windows first, then
+press **A** on the R36S and choose **Yes**.
+
 ## Stop (always in this order)
 
 1. In Windows, **eject the drive first** (right-click the drive →
@@ -99,7 +125,10 @@ with the power off and check the exFAT format on your PC first.
 - **Never unplug while copying.** Always eject in Windows first.
   Unplugging mid-write can corrupt the SD card.
 - **Never format the drive** if Windows asks. Click No / Cancel.
-- Only the games partition is exposed. Boot/root are never shown.
+- Games mode exposes only the games partition. BOOT mode exposes
+  only BOOT, read-only. The root/system partition is never shown.
+- Never delete or rename BOOT files. BOOT mode is read-only so you
+  cannot; with a card reader, back up first and be sure.
 - Do not play games on the R36S while the drive is on — the games
   menu pauses, which is normal.
 - Phone drive, a Wi-Fi adapter, and USB network mode all use the OTG
@@ -114,7 +143,10 @@ drive. Before starting, it cleanly unmounts the games partition on the
 handheld (it aborts if the partition is busy — it never force-unmounts),
 so the PC and the R36S never write to the card at the same time. It
 auto-stops and remounts the games partition if the cable is unplugged
-after connecting, or if no PC connects within 5 minutes. It does not
+after connecting, or if no PC connects within 5 minutes. BOOT mode is
+different: `/boot` is never unmounted while the system runs; it is
+synced, remounted read-only, verified, and exposed with
+`g_mass_storage ro=1`, so neither side can write to it. It does not
 modify the device tree (DTB).
 
 ## Compatibility
@@ -146,7 +178,7 @@ modify the device tree (DTB).
 
 ## Uninstall
 
-1. If phone drive is on, choose **4 "Stop / put games back"** first.
+1. If phone drive is on, choose **5 "Stop / put games back"** first.
 2. Delete `USB Phone Drive.sh` and the `usb-phone-drive-modules`
    folder from the `tools` folder on the SD card.
 3. Reboot.

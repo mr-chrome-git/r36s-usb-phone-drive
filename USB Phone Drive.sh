@@ -7,10 +7,15 @@
 #  in, EJECT in Windows, then stop here.
 #
 #  SAFETY DESIGN (this can corrupt the SD card if done wrong):
-#   * Only the partition mounted at /roms (or /roms2) is ever exposed,
-#     after verifying its label/filesystem. Boot/root are never exposed.
-#   * The partition is cleanly unmounted before the gadget starts.
+#   * Games: only the partition mounted at /roms (or /roms2) is exposed
+#     read-write, after verifying its label/filesystem.
+#   * BOOT files (v1.2): the partition mounted at /boot may be exposed
+#     READ-ONLY only (g_mass_storage ro=1), after sync + remounting
+#     /boot read-only. Copy files out; editing is impossible by design.
+#   * The root filesystem is NEVER exposed, in any mode.
+#   * The games partition is cleanly unmounted before the gadget starts.
 #     If anything is using it, we abort - never force/lazy unmount.
+#     /boot is never unmounted while the system is running.
 #   * No DTB changes. If the port is host-only, we stop and say so.
 #   * If buttons freeze: eject in Windows first, then hold power 10s.
 #     On reboot the card mounts normally again.
@@ -40,7 +45,7 @@ BACKTITLE="USB Phone Drive - R36S"
 STATE="/home/ark/.usb-phone-drive.state"
 [ -d /home/ark ] || STATE="/tmp/.usb-phone-drive.state"
 LOG_TMP="/tmp/usb-drive-check.log"
-width=46
+width=52
 
 ExitMenu() {
   printf "\033c" > "$CURR_TTY"
@@ -106,6 +111,40 @@ PartitionSafe() {
       esac ;;
     *) echo "filesystem '$type' is not exFAT/FAT games storage"; return 1 ;;
   esac
+}
+
+# Is this the real BOOT partition, safe to expose READ-ONLY?
+# Echoes reason, returns 0/1. Never guesses: device must be exactly the
+# one mounted at /boot, on an SD card, FAT-family, label BOOT or empty,
+# and never the root device.
+BootSafe() {
+  local dev="$1" type="$2" label="$3" upper
+  upper=$(echo "$label" | tr '[:lower:]' '[:upper:]')
+  [ -n "$dev" ] || { echo "no device mounted at /boot"; return 1; }
+  [ "$dev" = "$(BootDev)" ] || { echo "$dev is not the /boot device"; return 1; }
+  [ "$dev" = "$(RootDev)" ] && { echo "$dev is the ROOT partition"; return 1; }
+  [ -b "$dev" ] || { echo "$dev is not a block device"; return 1; }
+  case "$dev" in
+    /dev/mmcblk*) ;;
+    *) echo "$dev is not an SD-card partition"; return 1 ;;
+  esac
+  case "$type" in
+    vfat|fat|msdos) ;;
+    *) echo "filesystem '$type' is not FAT boot storage"; return 1 ;;
+  esac
+  case "$upper" in
+    BOOT|"") return 0 ;;
+    *) echo "label '$label' is not BOOT"; return 1 ;;
+  esac
+}
+
+# Append a timestamped line to the log, and mirror it onto the games
+# partition when that is mounted (so it can be read from the PC).
+Log() {
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG_TMP" 2>/dev/null
+  if awk '$2=="/roms" {found=1} END {exit !found}' /proc/mounts; then
+    cp "$LOG_TMP" /roms/usb-drive-check.log 2>/dev/null
+  fi
 }
 
 UdcState() {
@@ -261,7 +300,36 @@ CompatCheck() {
   fi
   echo "" >> "$body"
 
-  echo "5. TOOLS" >> "$body"
+  echo "5. BOOT PARTITION (read-only mode)" >> "$body"
+  info=$(MountInfo /boot)
+  if [ -z "$info" ]; then
+    echo "   [--] /boot not mounted" >> "$body"
+    echo "        BOOT mode unavailable." >> "$body"
+    warn=1
+  else
+    dev=$(echo "$info" | cut -d'|' -f1)
+    type=$(echo "$info" | cut -d'|' -f3)
+    opts=$(echo "$info" | cut -d'|' -f4)
+    label=$(echo "$info" | cut -d'|' -f5)
+    echo "   /boot -> $dev" >> "$body"
+    echo "        label: ${label:-none}  type: $type" >> "$body"
+    case ",$opts," in
+      *,ro,*) echo "        mounted read-only" >> "$body" ;;
+      *,rw,*) echo "        mounted read-write (will be" >> "$body"
+              echo "        remounted read-only on Start)" >> "$body" ;;
+      *)      echo "        mount options: $opts" >> "$body" ;;
+    esac
+    if reason=$(BootSafe "$dev" "$type" "$label"); then
+      echo "   [OK] safe to show READ-ONLY" >> "$body"
+    else
+      echo "   [--] NOT safe: $reason" >> "$body"
+      echo "        BOOT mode unavailable." >> "$body"
+      warn=1
+    fi
+  fi
+  echo "" >> "$body"
+
+  echo "6. TOOLS" >> "$body"
   for c in dialog blkid mount umount modprobe rmmod; do
     if command -v "$c" >/dev/null 2>&1; then
       echo "   [OK] $c" >> "$body"
@@ -333,11 +401,12 @@ CompatCheck() {
 # --- stop / repair -------------------------------------------------------------
 # Removes the gadget and remounts the games partition. Safe to run anytime.
 StopDrive() {
-  local quiet="$1" dev="" mnt="" type="" opts=""
+  local quiet="$1" dev="" mnt="" type="" opts="" mode=""
   if [ -f "$STATE" ]; then
     # shellcheck disable=SC1090
     . "$STATE"
     dev="$S_DEV"; mnt="$S_MNT"; type="$S_TYPE"; opts="$S_OPTS"
+    mode="${S_MODE:-games}"
   fi
 
   if GadgetLoaded g_mass_storage; then
@@ -351,6 +420,21 @@ StopDrive() {
       [ "$quiet" != "quiet" ] && Msg "Could not stop the USB drive.\n\nEject it in Windows first,\nthen choose Stop again.\n\nIf still stuck: hold power\n10 seconds, then turn on again." 13
       return 1
     fi
+  fi
+
+  # BOOT mode: /boot was never unmounted, only remounted read-only.
+  # Leave it read-only (safe; a reboot restores the normal mount).
+  if [ "$mode" = "boot" ]; then
+    Log "BOOT drive stopped ($dev). /boot left read-only until reboot."
+    if ! awk '$2=="/boot" {found=1} END {exit !found}' /proc/mounts; then
+      sudo mount /boot 2>/dev/null || sudo mount -o ro "$dev" /boot 2>/dev/null
+    fi
+    rm -f "$STATE"
+    sync
+    if [ "$quiet" != "quiet" ]; then
+      Msg "BOOT drive stopped.\n\nYou can unplug the cable.\n\n/boot stays read-only until\nyou reboot - that is normal\nand safe." 13
+    fi
+    return 0
   fi
 
   # Remount the games partition if we unmounted it earlier.
@@ -380,7 +464,9 @@ StopDrive() {
 
 # --- start ---------------------------------------------------------------------
 StartDrive() {
-  local mnt="$1" info dev type opts label reason
+  local mnt="$1" mode="${2:-games}" info dev type opts label reason
+  local ro=0 was_rw=0
+  [ "$mode" = "boot" ] && ro=1
 
   if GadgetLoaded g_mass_storage; then
     Msg "Phone drive is already ON.\n\nChoose Stop first if you\nwant to restart it." 10
@@ -401,7 +487,9 @@ StartDrive() {
 
   info=$(MountInfo "$mnt")
   if [ -z "$info" ]; then
-    if [ "$mnt" = /roms2 ]; then
+    if [ "$mode" = "boot" ]; then
+      Msg "/boot is not mounted.\n\nBOOT files mode is not\navailable on this firmware.\n\nNothing was changed.\nSend a photo to Chrome Bot." 13
+    elif [ "$mnt" = /roms2 ]; then
       Msg "TF2 card not found.\n\nSet it up first: format the\nsecond card exFAT (label ROMS),\npower off, insert it in TF2,\nthen Start > Options >\nAdvanced > Switch to SD2\nfor Roms. Then try again." 15
     else
       Msg "$mnt is not mounted.\n\nGames partition missing.\n\nRun option 1 and send\na photo to Chrome Bot." 12
@@ -412,26 +500,70 @@ StartDrive() {
   type=$(echo "$info" | cut -d'|' -f3)
   opts=$(echo "$info" | cut -d'|' -f4)
   label=$(echo "$info" | cut -d'|' -f5)
-  if ! reason=$(PartitionSafe "$dev" "$mnt" "$type" "$label"); then
+  if [ "$mode" = "boot" ]; then
+    if ! reason=$(BootSafe "$dev" "$type" "$label"); then
+      Log "BOOT mode refused: $mnt is $dev - $reason"
+      Msg "STOP - not safe.\n\n/boot is $dev\n$reason\n\nNothing was changed.\nSend a photo to Chrome Bot." 13
+      return
+    fi
+  elif ! reason=$(PartitionSafe "$dev" "$mnt" "$type" "$label"); then
     Msg "STOP - not safe.\n\n$mnt is $dev\n$reason\n\nNothing was changed.\nSend a photo to Chrome Bot." 13
     return
   fi
 
   # Confirm. Default is No; timeout also means No. Safe either way.
-  dialog --backtitle "$BACKTITLE" --timeout 60 --defaultno \
-    --yesno "Show this to your PC as a drive?\n\n$mnt  ($dev)\nlabel: ${label:-none}\n\nGames menu will pause until\nyou stop. Always EJECT in\nWindows before stopping." \
-    14 $width > "$CURR_TTY"
+  if [ "$mode" = "boot" ]; then
+    dialog --backtitle "$BACKTITLE" --timeout 60 --defaultno \
+      --yesno "BOOT files. Read-only so\nyou cannot break startup.\nCopy files out, do not\nexpect to edit.\n\n/boot  ($dev)\nlabel: ${label:-none}\n\nShow BOOT to your PC?" \
+      15 $width > "$CURR_TTY"
+  else
+    dialog --backtitle "$BACKTITLE" --timeout 60 --defaultno \
+      --yesno "Show this to your PC as a drive?\n\n$mnt  ($dev)\nlabel: ${label:-none}\n\nGames menu will pause until\nyou stop. Always EJECT in\nWindows before stopping." \
+      14 $width > "$CURR_TTY"
+  fi
   [ $? -eq 0 ] || return
 
-  # Stop services that write to the games partition.
   Busy "Getting ready...\nSaving everything first."
-  sudo systemctl stop smbd nmbd 2>/dev/null
-  sudo pkill -x filebrowser 2>/dev/null
+  if [ "$mode" != "boot" ]; then
+    # Stop services that write to the games partition.
+    sudo systemctl stop smbd nmbd 2>/dev/null
+    sudo pkill -x filebrowser 2>/dev/null
+  fi
   sync
   sleep 1
 
+  if [ "$mode" = "boot" ]; then
+    # Never unmount /boot while running. Instead: sync (done above),
+    # remount read-only if needed, then expose with ro=1 so the PC
+    # cannot write either. If remounting ro fails, abort untouched.
+    case ",$opts," in
+      *,rw,*) was_rw=1 ;;
+    esac
+    Log "BOOT mode start: $dev label=${label:-none} type=$type opts=$opts was_rw=$was_rw"
+    if [ "$was_rw" = 1 ]; then
+      if ! sudo mount -o remount,ro /boot 2>>"$LOG_TMP"; then
+        Log "BOOT mode aborted: remount,ro /boot failed."
+        Msg "Could not make /boot\nread-only, so I stopped.\n\nNothing was exposed.\nSend the log to Chrome Bot." 13
+        return
+      fi
+      sync
+    fi
+    # Verify /boot really is read-only now before exposing it.
+    local now_opts
+    now_opts=$(awk '$2=="/boot" {print $4; exit}' /proc/mounts)
+    case ",$now_opts," in
+      *,ro,*) Log "BOOT /boot confirmed read-only ($now_opts)." ;;
+      *)
+        Log "BOOT mode aborted: /boot not read-only ($now_opts)."
+        Msg "/boot is not read-only,\nso I stopped.\n\nNothing was exposed.\nSend the log to Chrome Bot." 13
+        return
+        ;;
+    esac
+  fi
+
   # Busy check: who is using the partition? (Ignore ourselves.)
-  if command -v fuser >/dev/null 2>&1; then
+  # Games only: /boot stays mounted read-only, so users are expected.
+  if [ "$mode" != "boot" ] && command -v fuser >/dev/null 2>&1; then
     local users
     users=$(sudo fuser -m "$mnt" 2>/dev/null | tr -s ' ' '\n' | grep -v "^$$\$" | grep -E '^[0-9]+$' | sort -u)
     if [ -n "$users" ]; then
@@ -451,35 +583,47 @@ StartDrive() {
     echo "S_MNT=\"$mnt\""
     echo "S_TYPE=\"$type\""
     echo "S_OPTS=\"$opts\""
+    echo "S_MODE=\"$mode\""
+    echo "S_WAS_RW=\"$was_rw\""
   } > "$STATE"
 
-  # Clean unmount. NEVER lazy/force: if busy, abort and change nothing.
-  if ! sudo umount "$mnt" 2>/tmp/usb-drive-umount.err; then
-    local err
-    err=$(cat /tmp/usb-drive-umount.err 2>/dev/null)
-    rm -f "$STATE"
-    Msg "Could not unmount $mnt.\nSomething is using it.\n\n${err:0:120}\n\nClose any game/file manager,\nthen try again. Nothing\nwas changed." 15
-    return
+  if [ "$mode" != "boot" ]; then
+    # Clean unmount. NEVER lazy/force: if busy, abort and change nothing.
+    if ! sudo umount "$mnt" 2>/tmp/usb-drive-umount.err; then
+      local err
+      err=$(cat /tmp/usb-drive-umount.err 2>/dev/null)
+      rm -f "$STATE"
+      Msg "Could not unmount $mnt.\nSomething is using it.\n\n${err:0:120}\n\nClose any game/file manager,\nthen try again. Nothing\nwas changed." 15
+      return
+    fi
+    sync
   fi
-  sync
 
   Busy "Starting phone drive..."
   local merr
-  merr=$(sudo modprobe g_mass_storage file="$dev" removable=1 ro=0 stall=0 2>&1)
+  merr=$(sudo modprobe g_mass_storage file="$dev" removable=1 ro=$ro stall=0 2>&1)
   if ! GadgetLoaded g_mass_storage && BundledModules; then
     # Fallback if depmod/module index is broken: load in dependency order.
     sudo insmod "$MOD_SRC/libcomposite.ko" 2>>"$LOG_TMP"
     sudo insmod "$MOD_SRC/usb_f_mass_storage.ko" 2>>"$LOG_TMP"
-    merr="$merr $(sudo insmod "$MOD_SRC/g_mass_storage.ko" file="$dev" removable=1 ro=0 stall=0 2>&1)"
+    merr="$merr $(sudo insmod "$MOD_SRC/g_mass_storage.ko" file="$dev" removable=1 ro=$ro stall=0 2>&1)"
   fi
   sleep 2
   if ! GadgetLoaded g_mass_storage; then
-    # Put everything back exactly as it was.
-    sudo mount "$mnt" 2>/dev/null || sudo mount -t "$type" -o "$opts" "$dev" "$mnt" 2>/dev/null
-    rm -f "$STATE"
-    Msg "USB drive driver failed\nto start.\n\n${merr:0:140}\n\nGames are back at $mnt.\nSend a photo to Chrome Bot." 15
+    # Put everything back exactly as it was. For BOOT that means:
+    # /boot stays mounted read-only, nothing was exposed.
+    if [ "$mode" = "boot" ]; then
+      Log "BOOT drive failed to start: $merr"
+      rm -f "$STATE"
+      Msg "USB drive driver failed\nto start.\n\n${merr:0:140}\n\nBOOT was not exposed.\n/boot stays read-only\nuntil reboot (safe)." 15
+    else
+      sudo mount "$mnt" 2>/dev/null || sudo mount -t "$type" -o "$opts" "$dev" "$mnt" 2>/dev/null
+      rm -f "$STATE"
+      Msg "USB drive driver failed\nto start.\n\n${merr:0:140}\n\nGames are back at $mnt.\nSend a photo to Chrome Bot." 15
+    fi
     return
   fi
+  [ "$mode" = "boot" ] && Log "BOOT drive ON (read-only, ro=1): $dev"
 
   # Connected screen. Safety does NOT depend on one button press:
   #  - if the cable is unplugged after connecting, we auto-stop;
@@ -494,9 +638,13 @@ StartDrive() {
         if [ "$connected" = 1 ]; then
           gone=$((gone + 2))
           if [ "$gone" -ge 10 ]; then
-            Busy "Cable unplugged.\nPutting games back..."
+            Busy "Cable unplugged.\nStopping drive..."
             StopDrive quiet
-            Msg "Cable was unplugged, so\nI stopped the phone drive\nand put your games back.\n\nNext time eject in Windows\nfirst - it is safer." 14
+            if [ "$mode" = "boot" ]; then
+              Msg "Cable was unplugged, so\nI stopped the BOOT drive.\n\nBOOT was read-only, so\nnothing could be damaged." 13
+            else
+              Msg "Cable was unplugged, so\nI stopped the phone drive\nand put your games back.\n\nNext time eject in Windows\nfirst - it is safer." 14
+            fi
             return
           fi
         fi
@@ -506,14 +654,37 @@ StartDrive() {
     if [ "$connected" = 0 ]; then
       waited=$((waited + 2))
       if [ "$waited" -ge 300 ]; then
-        Busy "Nobody connected.\nPutting games back..."
+        Busy "Nobody connected.\nStopping drive..."
         StopDrive quiet
-        Msg "No PC connected in\n5 minutes, so I stopped\nand put your games back.\n\nCheck: DATA cable, OTG\nport (not DC), try again." 14
+        if [ "$mode" = "boot" ]; then
+          Msg "No PC connected in\n5 minutes, so I stopped\nthe BOOT drive.\n\nCheck: DATA cable, OTG\nport (not DC), try again." 14
+        else
+          Msg "No PC connected in\n5 minutes, so I stopped\nand put your games back.\n\nCheck: DATA cable, OTG\nport (not DC), try again." 14
+        fi
         return
       fi
     fi
 
-    dialog --backtitle "$BACKTITLE" --infobox \
+    if [ "$mode" = "boot" ]; then
+      dialog --backtitle "$BACKTITLE" --infobox \
+"BOOT DRIVE IS ON (READ-ONLY)
+
+Plug DATA cable:
+PC  ->  R36S OTG port (not DC)
+
+BOOT drive appears in Windows
+Explorer. Copy files OUT.
+You cannot edit or delete -
+that is on purpose.
+
+WHEN DONE:
+1. EJECT the drive in Windows
+2. Wait for Windows to say safe
+3. Press A here to stop
+
+State: $state" 19 $width > "$CURR_TTY"
+    else
+      dialog --backtitle "$BACKTITLE" --infobox \
 "PHONE DRIVE IS ON
 
 Plug DATA cable:
@@ -528,13 +699,14 @@ WHEN DONE:
 3. Press A here to stop
 
 State: $state" 18 $width > "$CURR_TTY"
+    fi
 
     # Wait up to 2s for a button (A = Enter via gptokeyb; Enter reads as
     # an empty key, so the read exit status is the signal, not $key).
     key=""
     if IFS= read -r -t 2 -n 1 key < "$CURR_TTY" 2>/dev/null; then
       dialog --backtitle "$BACKTITLE" --timeout 30 --defaultno \
-        --yesno "Did you EJECT the drive\nin Windows first?\n\nYes = stop and put\ngames back.\nNo = keep drive on." \
+        --yesno "Did you EJECT the drive\nin Windows first?\n\nYes = stop the drive.\nNo = keep drive on." \
         12 $width > "$CURR_TTY"
       if [ $? -eq 0 ]; then
         StopDrive
@@ -553,19 +725,21 @@ MainMenu() {
       --title " USB Phone Drive " --no-collapse --clear \
       --timeout 300 \
       --ok-label "OK" --cancel-label "EXIT" \
-      --menu "$status\n\nA = choose, D-pad = move" 16 $width 8 \
+      --menu "$status\n\nA = choose, D-pad = move" 17 $width 9 \
       1 "Check compatibility (first!)" \
       2 "Start phone drive (TF1 card)" \
       3 "Start phone drive (TF2 card)" \
-      4 "Stop / put games back" \
-      5 "Exit" \
+      4 "Start phone drive (BOOT files, read-only)" \
+      5 "Stop / put games back" \
+      6 "Exit" \
       2>&1 > "$CURR_TTY") || ExitMenu
     case "$choice" in
       1) CompatCheck ;;
       2) StartDrive /roms ;;
       3) StartDrive /roms2 ;;
-      4) StopDrive ;;
-      5) ExitMenu ;;
+      4) StartDrive /boot boot ;;
+      5) StopDrive ;;
+      6) ExitMenu ;;
       *) ExitMenu ;;
     esac
   done
