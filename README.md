@@ -38,8 +38,10 @@ You need an SD card reader for the one-time setup.
 
 ## Copy games (like a phone)
 
-1. In USB Phone Drive choose **2 "Start phone drive (main card)"**
-   (choose **3** only if your games are on a second SD card).
+1. In USB Phone Drive choose **2 "Start phone drive (TF1 card)"**
+   for the games partition on the main card, or
+   **3 "Start phone drive (TF2 card)"** if your games are on a
+   second SD card in the TF2 slot (see [TF2 second card](#tf2-second-card)).
    The driver installs itself the first time; anything it replaces is
    backed up.
 2. Say **Yes** and wait a few seconds.
@@ -50,6 +52,39 @@ You need an SD card reader for the one-time setup.
    partition** — the boot and system partitions are never exposed.
 5. Copy games into the right system folders (`gba`, `psx`, `snes`, …)
    and wait until copying finishes 100%.
+
+## TF2 second card
+
+You can keep your games on a second SD card in the **TF2** slot and
+still copy games to it with phone drive.
+
+Set the second card up once:
+
+1. On your PC, format the second card as **exFAT** and give it the
+   label **ROMS** — not `EASYROMS`, reusing that name can cause boot
+   problems. Formatting erases the card.
+2. Turn the R36S **off**, insert the card in the **TF2** slot (the
+   main system card stays in TF1), and turn it on.
+3. Press **Start → Options → Advanced → Switch to SD2 for Roms**.
+   dArkOSRE detects the card and creates the game system folders
+   (`gba`, `psx`, `snes`, …) on it automatically.
+4. Your existing games are **not** moved for you. Copy them to the
+   new card yourself (phone drive below, or a card reader). BIOS
+   files then belong in the `bios` folder on the TF2 card.
+5. From then on, **both cards must stay inserted** for the R36S to
+   boot. To go back to games on the main card, use
+   **Start → Options → Advanced → Switch to Main SD for Roms**.
+
+Then, to copy games to the TF2 card with phone drive, choose
+**3 "Start phone drive (TF2 card)"** instead of option 2, and follow
+the same steps: data cable into the **OTG** port, copy games, eject
+in Windows first, then stop on the R36S. All the same safety checks
+apply — only the TF2 games partition is exposed, never boot/root.
+
+If option 3 says "TF2 card not found", the switch in step 3 has not
+been done yet, or the card is not seated/formatted exFAT. If
+dArkOSRE itself says it could not find the SD card, reseat the card
+with the power off and check the exFAT format on your PC first.
 
 ## Stop (always in this order)
 

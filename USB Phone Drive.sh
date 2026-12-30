@@ -401,7 +401,11 @@ StartDrive() {
 
   info=$(MountInfo "$mnt")
   if [ -z "$info" ]; then
-    Msg "$mnt is not mounted.\n\n$([ "$mnt" = /roms2 ] && echo 'No second card found.' || echo 'Games partition missing.')\n\nRun option 1 and send\na photo to Chrome Bot." 12
+    if [ "$mnt" = /roms2 ]; then
+      Msg "TF2 card not found.\n\nSet it up first: format the\nsecond card exFAT (label ROMS),\npower off, insert it in TF2,\nthen Start > Options >\nAdvanced > Switch to SD2\nfor Roms. Then try again." 15
+    else
+      Msg "$mnt is not mounted.\n\nGames partition missing.\n\nRun option 1 and send\na photo to Chrome Bot." 12
+    fi
     return
   fi
   dev=$(echo "$info" | cut -d'|' -f1)
@@ -551,8 +555,8 @@ MainMenu() {
       --ok-label "OK" --cancel-label "EXIT" \
       --menu "$status\n\nA = choose, D-pad = move" 16 $width 8 \
       1 "Check compatibility (first!)" \
-      2 "Start phone drive (main card)" \
-      3 "Start phone drive (2nd card)" \
+      2 "Start phone drive (TF1 card)" \
+      3 "Start phone drive (TF2 card)" \
       4 "Stop / put games back" \
       5 "Exit" \
       2>&1 > "$CURR_TTY") || ExitMenu
