@@ -1,3 +1,5 @@
+<p align="center"><img src="logo.png" alt="R36S USB Phone Drive logo" width="420"></p>
+
 # R36S USB Phone Drive
 
 Plug a USB-C cable from your PC into your R36S and its games partition
