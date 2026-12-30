@@ -1,0 +1,11 @@
+# Device logs and local state — never commit
+*.log
+usb-drive-check.log
+.usb-phone-drive.state
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
